@@ -122,7 +122,20 @@ HswWindows label dword
     ; mirror's GEN6_GT_PERF_STATUS and GEN6_RP_STATE_CAP. Narrow on purpose.
     dd 138100h, 138110h   ; RC6 residency counters
     dd 145940h, 1459a0h   ; GT_PERF_STATUS .. RP_STATE_CAP
-HSW_WINDOW_COUNT        equ 14
+; Experimental HDMI scalar registers only; no indexed ELD data ports.
+; i915_reg.h: HSW_PWR_WELL_DRIVER 45404h, state bit 30.
+    dd 065000h, 065004h
+    dd 06504ch, 065050h
+    dd 06507ch, 065080h
+    dd 065080h, 065084h
+    dd 065084h, 065088h
+    dd 065088h, 06508ch
+    dd 0650ach, 0650b0h
+    dd 0650b4h, 0650b8h
+    dd 0650c0h, 0650c4h
+    dd 0650d4h, 0650d8h
+    dd 065f44h, 065f48h
+HSW_WINDOW_COUNT        equ 25
 
 HswResult label dword
     dd HSW_MAGIC                ; 00 magic
@@ -699,7 +712,24 @@ BeginProc Hsw_Read_Snapshot
     jecxz   short Hsw_Read_Snapshot_Done
 Hsw_Read_Snapshot_Next:
     mov     eax, [ebx]
+    ; Audio offsets are restricted to the tested Haswell GT1 PCI ID.
+    ; Refuse if the display well or pipe A is off. No power writes.
+    cmp     eax, 065000h
+    jb      short Hsw_Read_Snapshot_Read
+    cmp     eax, 066000h
+    jae     short Hsw_Read_Snapshot_Read
+    cmp     dword ptr HswResult[8], 00a0e8086h
+    jne     short Hsw_Read_Snapshot_Skip
+    test    dword ptr [esi+045404h], 40000000h
+    jz      short Hsw_Read_Snapshot_Skip
+    test    dword ptr [esi+070008h], 80000000h
+    jz      short Hsw_Read_Snapshot_Skip
+Hsw_Read_Snapshot_Read:
     mov     eax, [esi+eax]
+    jmp     short Hsw_Read_Snapshot_Store
+Hsw_Read_Snapshot_Skip:
+    mov     eax, 0ffffffffh ; skipped, not a hardware measurement
+Hsw_Read_Snapshot_Store:
     mov     [edi], eax
     add     ebx, 4
     add     edi, 4
