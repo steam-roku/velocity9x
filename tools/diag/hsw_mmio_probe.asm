@@ -135,7 +135,8 @@ HswWindows label dword
     dd 0650c0h, 0650c4h
     dd 0650d4h, 0650d8h
     dd 065f44h, 065f48h
-HSW_WINDOW_COUNT        equ 25
+    dd 065028h, 06502ch
+HSW_WINDOW_COUNT        equ 26
 
 HswResult label dword
     dd HSW_MAGIC                ; 00 magic
@@ -865,7 +866,7 @@ BeginProc Hsw_Capture
     add     eax, HSW_GTT_OFFSET
     VMMcall _MapPhysToLinear,<eax,HSW_GTT_BYTES,0>
     cmp     eax, 0ffffffffh
-    je      short Hsw_Capture_Snapshot
+    je      Hsw_Capture_Snapshot
     mov     HswGttLinear, eax
     or      HswResult[4], HSW_ST_GTT_MAPPED
 
@@ -873,27 +874,47 @@ Hsw_Capture_Snapshot:
     mov     edi, OFFSET32 HswFirst
     call    Hsw_Read_Snapshot
     test    HswFlags, HSW_FLAG_FORCEWAKE
-    jz      short Hsw_Capture_Second
+    jz      Hsw_Capture_Second
     ; The second snapshot is taken inside the forcewake window.
     call    Hsw_Forcewake
-    jmp     short Hsw_Capture_Snapped
+    jmp     Hsw_Capture_Snapped
 Hsw_Capture_Second:
     ; Experiment 01: only the GT1 HDMI-B / transcoder A configuration.
     ; Linux i915 intel_audio.c hsw_audio_codec_enable: output presence bit.
     ; Flags 2=set, 4=clear. No persistent state or forcewake.
-    test    HswFlags, 6
-    jz      short Hsw_Hdmi_Done
+    test    HswFlags, 14
+    jz      Hsw_Hdmi_Done
     cmp     dword ptr HswResult[8], 00a0e8086h
-    jne     short Hsw_Hdmi_Done
+    jne     Hsw_Hdmi_Done
     mov     esi, HswMmio
     test    dword ptr [esi+045404h], 40000000h
-    jz      short Hsw_Hdmi_Done
+    jz      Hsw_Hdmi_Done
     test    dword ptr [esi+070008h], 80000000h
-    jz      short Hsw_Hdmi_Done
+    jz      Hsw_Hdmi_Done
     mov     eax, [esi+060400h]
     and     eax, 0ff070000h
     cmp     eax, 090030000h
-    jne     short Hsw_Hdmi_Done
+    jne     Hsw_Hdmi_Done
+    ; Experiment 02: explicit 1080p60 / 148.5 MHz only.
+    ; i915_reg.h AUD_CONFIG_N_VALUE_INDEX (29), N_PROG_ENABLE (28),
+    ; PIXEL_CLOCK_HDMI_MASK (19:16); M_CTS index/enable (21:20).
+    ; Check active and total dimensions before selecting the clock.
+    test    HswFlags, 8
+    jz      short Hsw_Hdmi_Output
+    cmp     dword ptr [esi+060000h], 0897077fh
+    jne     Hsw_Hdmi_Done
+    cmp     dword ptr [esi+06000ch], 04640437h
+    jne     Hsw_Hdmi_Done
+    mov     eax, [esi+065000h]
+    and     eax, 0cff0ffffh
+    or      eax, 00090000h
+    mov     [esi+065000h], eax
+    mov     eax, [esi+065000h]
+    mov     eax, [esi+065028h]
+    and     eax, 0ffcfffffh
+    mov     [esi+065028h], eax
+    mov     eax, [esi+065028h]
+Hsw_Hdmi_Output:
     mov     eax, [esi+0650c0h]
     test    HswFlags, 4
     jnz     short Hsw_Hdmi_Clear
@@ -911,7 +932,7 @@ Hsw_Capture_Snapped:
     or      HswResult[4], HSW_ST_SNAPSHOT_TAKEN
 
     cmp     HswGttLinear, 0
-    je      short Hsw_Capture_Done
+    je      Hsw_Capture_Done
     call    Hsw_Read_Gtt
     jmp     short Hsw_Capture_Done
 
