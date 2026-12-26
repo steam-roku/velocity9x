@@ -139,6 +139,7 @@ static const struct v9x_hswmm_register v9x_named[] = {
  */
 static const struct v9x_hswmm_register v9x_audio_named[] = {
     { 0x65000ul, "AUD_TCA_CONFIG" },
+    { 0x65028ul, "AUD_TCA_M_CTS_ENABLE" },
     { 0x6504cul, "AUD_PWRST" },
     { 0x6507cul, "AUD_PIPE_CONV_CFG" },
     { 0x65080ul, "AUD_C1_DIG_CNVT" },
@@ -4432,6 +4433,10 @@ hdmi_snapshot:
             v9x_request.flags = 4ul;
             WritePrivateProfileStringA("Report", "Access",
                 "hdmi-experiment-clear", V9X_HSWMM_PATH);
+        } else if (v9x_has_switch("/clock-1080p60")) {
+            v9x_request.flags = 8ul;
+            WritePrivateProfileStringA("Report", "Access",
+                "hdmi-experiment-clock-1080p60", V9X_HSWMM_PATH);
         } else if (v9x_has_switch("/audio-on")) {
             v9x_request.flags = 2ul;
             WritePrivateProfileStringA("Report", "Access",
