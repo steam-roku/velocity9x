@@ -4427,6 +4427,17 @@ hdmi_snapshot:
 
     v9x_request.base = bar0 & V9X_INTEL_HSW_GTTMMADR_MASK;
     v9x_request.flags = forcewake ? V9X_HSWMM_FORCEWAKE : 0ul;
+    if (v9x_has_switch("/hdmi")) {
+        if (v9x_has_switch("/audio-off")) {
+            v9x_request.flags = 4ul;
+            WritePrivateProfileStringA("Report", "Access",
+                "hdmi-experiment-clear", V9X_HSWMM_PATH);
+        } else if (v9x_has_switch("/audio-on")) {
+            v9x_request.flags = 2ul;
+            WritePrivateProfileStringA("Report", "Access",
+                "hdmi-experiment-set", V9X_HSWMM_PATH);
+        }
+    }
     v9x_request.count = 0ul;
     for (offset = V9X_RCS_BLOCK_BASE;
          offset < V9X_RCS_BLOCK_BASE + V9X_RCS_BLOCK_BYTES; offset += 4ul) {
