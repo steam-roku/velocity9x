@@ -93,6 +93,10 @@ HSW_IN_COUNT            equ 8
 HSW_IN_OFFSETS          equ 12
 HSW_IN_MIN_BYTES        equ 12
 HSW_FLAG_FORCEWAKE      equ 00000001h
+HSW_FLAG_ELD_SONY       equ 00000010h
+HSW_ELD_ADDR_MASK       equ 000003e0h
+HSW_ELD_SIZE_MASK       equ 00007c00h
+HSW_ELD_DWORDS          equ 21
 
 ; Output layout, in dwords. Must match struct hsw_result in
 ; hsw_mmio_probe_win32.c.
@@ -154,7 +158,7 @@ HswResult label dword
     dd 0                        ; 12 MULTIFORCEWAKE read while awake
     dd 0                        ; 13 polls until released
     dd 0                        ; 14 acknowledge after release
-    dd 0                        ; 15 reserved
+    dd 0                        ; 15 Experiment 03 ELD stage/result
 HswOffsets   dd HSW_OFFSET_MAX dup (0)
 HswFirst     dd HSW_OFFSET_MAX dup (0)
 HswSecond    dd HSW_OFFSET_MAX dup (0)
@@ -163,6 +167,15 @@ HswBase      dd 0
 HswFlags     dd 0
 HswMmio      dd 0
 HswGttLinear dd 0
+
+; 44-byte baseline ELD from the Sony TV EDID captured on this ZBOX.
+; ELD v2, 12-byte monitor name, three short audio descriptors.
+; The remaining hardware buffer (84 bytes total) is zero padded.
+HswSonyEld label dword
+    dd 0000a0010h, 0f00326ch, 00000000h, 00000000h
+    dd 9403d94dh, 594e4f53h, 20565420h, 32302a20h
+    dd 15077f0dh, 073d5007h, 000000bch
+    dd 10 dup (0)
 
 ; Phase B1: the BCS ring (docs\plans\intel-haswell-direct3d.md, approved
 ; 2026-10-17). DIOC code 2, separate from the snapshot so the read-only
@@ -837,9 +850,158 @@ Hsw_Fw_Done:
     ret
 EndProc Hsw_Forcewake
 
+; Experiment 03: initialize only transcoder A's hardware ELD for the
+; captured Sony TV. Run Experiment 02 separately first on a fresh boot.
+; Register definitions and ordering: historical i915 intel_audio.c and
+; i915_reg.h, revision 3c730b1041aefa2a92b96fcba9db237d28585922.
+; ESI = mapped MMIO. Stage 1 refused, 2 output/invalid state failed,
+; 3 vblank timeout or lost pipe, 4 address reset failed, 5 data mismatch,
+; 6 valid state failed, 7 completed. No HDA verbs or general ELD port access.
+BeginProc Hsw_Eld_Reset_Address
+    mov     eax, [esi+0650b4h]
+    and     eax, 0fffffc1fh
+    mov     [esi+0650b4h], eax
+    mov     eax, [esi+0650b4h]
+    test    eax, HSW_ELD_ADDR_MASK
+    ret
+EndProc Hsw_Eld_Reset_Address
+
+; Check the live display configuration before touching audio or scanlines.
+; ZF set on success.
+BeginProc Hsw_Eld_Check_Live
+    test    dword ptr [esi+045404h], 40000000h
+    jz      short Hsw_Eld_Not_Live
+    mov     eax, [esi+070008h]
+    and     eax, 0c0000000h
+    cmp     eax, 0c0000000h
+    jne     short Hsw_Eld_Not_Live
+    mov     eax, [esi+060400h]
+    and     eax, 0ff070000h
+    cmp     eax, 090030000h
+    jne     short Hsw_Eld_Not_Live
+    cmp     dword ptr [esi+060000h], 0897077fh
+    jne     short Hsw_Eld_Not_Live
+    cmp     dword ptr [esi+06000ch], 04640437h
+    jne     short Hsw_Eld_Not_Live
+    xor     eax, eax
+    ret
+Hsw_Eld_Not_Live:
+    or      eax, 1
+    ret
+EndProc Hsw_Eld_Check_Live
+
+BeginProc Hsw_Hdmi_Eld
+    pushad
+    cmp     HswFlags, HSW_FLAG_ELD_SONY
+    jne     Hsw_Eld_Exit
+    mov     esi, HswMmio
+    call    Hsw_Eld_Check_Live
+    jnz     Hsw_Eld_Exit
+    mov     eax, [esi+0650b4h]
+    and     eax, HSW_ELD_SIZE_MASK
+    cmp     eax, HSW_ELD_DWORDS * 400h
+    jne     Hsw_Eld_Exit
+
+    ; Presence enabled, ELD invalid until contents are verified.
+    mov     HswResult[60], 2
+    mov     eax, [esi+0650c0h]
+    and     eax, 0fffffffeh
+    or      eax, 4
+    mov     [esi+0650c0h], eax
+    mov     eax, [esi+0650c0h]
+    and     eax, 5
+    cmp     eax, 4
+    jne     Hsw_Eld_Exit
+
+    ; Wait for two frame boundaries with interrupts enabled. The existing
+    ; live-pipe helper bounds the wait by HSW_FLIP_POLLS.
+    mov     HswResult[60], 3
+    mov     ebp, esi
+    call    Hsw_Flip_Two_Frames
+    cmp     edx, 2
+    jne     Hsw_Eld_Exit
+    call    Hsw_Eld_Check_Live
+    jnz     Hsw_Eld_Exit
+
+    ; Keep the indexed transaction together; no polling with IRQs masked.
+    pushfd
+    cli
+    call    Hsw_Eld_Check_Live
+    jnz     Hsw_Eld_Unlock
+    mov     HswResult[60], 4
+    call    Hsw_Eld_Reset_Address
+    jnz     Hsw_Eld_Unlock
+    mov     edi, OFFSET32 HswSonyEld
+    mov     ecx, HSW_ELD_DWORDS
+Hsw_Eld_Write:
+    mov     eax, [edi]
+    mov     [esi+065050h], eax
+    add     edi, 4
+    dec     ecx
+    jnz     short Hsw_Eld_Write
+
+    ; Read the entire hardware buffer back through its indexed data port.
+    call    Hsw_Eld_Reset_Address
+    jnz     Hsw_Eld_Unlock
+    mov     HswResult[60], 5
+    mov     edi, OFFSET32 HswSonyEld
+    mov     ecx, HSW_ELD_DWORDS
+Hsw_Eld_Read:
+    mov     eax, [esi+065050h]
+    cmp     eax, [edi]
+    jne     short Hsw_Eld_Mismatch
+    add     edi, 4
+    dec     ecx
+    jnz     short Hsw_Eld_Read
+    mov     HswResult[60], 4
+    call    Hsw_Eld_Reset_Address
+    jnz     short Hsw_Eld_Unlock
+
+    mov     HswResult[60], 6
+    mov     eax, [esi+0650c0h]
+    or      eax, 5
+    mov     [esi+0650c0h], eax
+    mov     eax, [esi+0650c0h]
+    and     eax, 5
+    cmp     eax, 5
+    je      short Hsw_Eld_Valid
+    ; Do not advertise unconfirmed valid state.
+    mov     eax, [esi+0650c0h]
+    and     eax, 0fffffffeh
+    mov     [esi+0650c0h], eax
+    mov     eax, [esi+0650c0h]
+    jmp     short Hsw_Eld_Unlock
+Hsw_Eld_Valid:
+    mov     HswResult[60], 7
+    jmp     short Hsw_Eld_Unlock
+Hsw_Eld_Mismatch:
+    call    Hsw_Eld_Reset_Address
+Hsw_Eld_Unlock:
+    popfd
+Hsw_Eld_Exit:
+    popad
+    ret
+EndProc Hsw_Hdmi_Eld
+
 BeginProc Hsw_Capture
     pushad
 
+    ; Experiment 03 must match the actual PCI BAR before mapping it.
+    test    HswFlags, HSW_FLAG_ELD_SONY
+    jz      short Hsw_Capture_Check_Base
+    mov     HswResult[60], 1
+    cmp     HswFlags, HSW_FLAG_ELD_SONY
+    jne     Hsw_Capture_Bad_Base
+    mov     eax, HSW_IGD_ADDRESS + 10h
+    call    Hsw_Pci_Read
+    and     eax, 0ffc00000h
+    cmp     eax, HswBase
+    jne     Hsw_Capture_Bad_Base
+    mov     eax, HSW_IGD_ADDRESS + 14h
+    call    Hsw_Pci_Read
+    test    eax, eax
+    jnz     Hsw_Capture_Bad_Base
+Hsw_Capture_Check_Base:
     ; The base must belong to an Intel IGD at 00:02.0 and carry the BAR's
     ; own 4 MB alignment; anything else is refused before it is mapped.
     mov     eax, HSW_IGD_ADDRESS
@@ -879,6 +1041,11 @@ Hsw_Capture_Snapshot:
     call    Hsw_Forcewake
     jmp     Hsw_Capture_Snapped
 Hsw_Capture_Second:
+    cmp     HswFlags, HSW_FLAG_ELD_SONY
+    jne     short Hsw_Hdmi_Legacy
+    call    Hsw_Hdmi_Eld
+    jmp     Hsw_Hdmi_Done
+Hsw_Hdmi_Legacy:
     ; Experiment 01: only the GT1 HDMI-B / transcoder A configuration.
     ; Linux i915 intel_audio.c hsw_audio_codec_enable: output presence bit.
     ; Flags 2=set, 4=clear. No persistent state or forcewake.
