@@ -133,6 +133,24 @@ static const struct v9x_hswmm_register v9x_named[] = {
     { 0xe1100ul, "DAC_CTL" }
 };
 
+/* Opt-in scalar reads; VxD checks PCI ID, power well and pipe A.
+ * FFFFFFFF in this group means unavailable or skipped, not a valid value.
+ * No indexed ELD data reads. Addresses follow Haswell audio register map.
+ */
+static const struct v9x_hswmm_register v9x_audio_named[] = {
+    { 0x65000ul, "AUD_TCA_CONFIG" },
+    { 0x6504cul, "AUD_PWRST" },
+    { 0x6507cul, "AUD_PIPE_CONV_CFG" },
+    { 0x65080ul, "AUD_C1_DIG_CNVT" },
+    { 0x65084ul, "AUD_C1_STR_DESC" },
+    { 0x65088ul, "AUD_OUT_CHAN_MAP" },
+    { 0x650acul, "AUD_PIPE_CONN_SEL_CTRL" },
+    { 0x650b4ul, "AUD_TCA_DIP_ELD_CTRL_ST" },
+    { 0x650c0ul, "AUD_PIN_ELD_CP_VLD" },
+    { 0x650d4ul, "AUD_HDMI_FIFO_STATUS" },
+    { 0x65f44ul, "AUD_TCA_M_CTS" }
+};
+
 #define V9X_RCS_BLOCK_BASE  0x02000ul
 #define V9X_RCS_BLOCK_BYTES 0x100ul
 
@@ -4242,6 +4260,9 @@ void __stdcall V9xHswMmioEntry(void)
     int forcewake;
 
     forcewake = v9x_has_switch("/forcewake");
+    if (v9x_has_switch("/hdmi")) {
+        forcewake = 0;
+    }
 
     CreateDirectoryA(V9X_DIAG_DIR, 0);
     WritePrivateProfileStringA("Report", 0, 0, V9X_HSWMM_PATH);
@@ -4257,6 +4278,12 @@ void __stdcall V9xHswMmioEntry(void)
     WritePrivateProfileStringA("Report", "Result", "INCOMPLETE",
                                V9X_HSWMM_PATH);
     WritePrivateProfileStringA(0, 0, 0, V9X_HSWMM_PATH);
+
+    if (v9x_has_switch("/hdmi")) {
+        WritePrivateProfileStringA("Report", "Access", "hdmi-read-only",
+                                   V9X_HSWMM_PATH);
+        goto hdmi_snapshot;
+    }
 
     /* /bcs is Phase B1 alone: no snapshot around it. */
     if (v9x_has_switch("/bcs")) {
@@ -4391,6 +4418,7 @@ void __stdcall V9xHswMmioEntry(void)
 
     /* GTTMMADR low dword; the VxD refuses a base above 4 GB by alignment
      * and the high dword is published for the record. */
+hdmi_snapshot:
     bar0 = v9x_config_read(0x10ul);
     v9x_key("Report", "Bar0", bar0);
     v9x_key("Report", "Bar0High", v9x_config_read(0x14ul));
@@ -4407,6 +4435,12 @@ void __stdcall V9xHswMmioEntry(void)
     for (index = 0ul; index < sizeof(v9x_named) / sizeof(v9x_named[0]);
          ++index) {
         v9x_add(v9x_named[index].offset);
+    }
+    if (v9x_has_switch("/hdmi")) {
+        for (index = 0ul; index < sizeof(v9x_audio_named) /
+             sizeof(v9x_audio_named[0]); ++index) {
+            v9x_add(v9x_audio_named[index].offset);
+        }
     }
 
     device = CreateFileA(V9X_HSWMM_VXD, 0, 0, 0, CREATE_NEW,
@@ -4438,6 +4472,15 @@ void __stdcall V9xHswMmioEntry(void)
 
     if ((v9x_result.status & V9X_HSWMM_ST_SNAPSHOT_TAKEN) != 0ul) {
         v9x_publish_mmio();
+    }
+    if (v9x_has_switch("/hdmi")) {
+        char key[24];
+        for (index = 0ul; index < sizeof(v9x_audio_named) /
+             sizeof(v9x_audio_named[0]); ++index) {
+            v9x_offset_key(key, "Name.", v9x_audio_named[index].offset);
+            WritePrivateProfileStringA("Mmio", key,
+                v9x_audio_named[index].name, V9X_HSWMM_PATH);
+        }
     }
     if (forcewake) {
         v9x_publish_forcewake();
