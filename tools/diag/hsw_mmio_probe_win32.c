@@ -23,6 +23,9 @@
  * Each R<offset> is then asleep[,awake if it moved], and [Forcewake] records
  * the handshake.
  *
+ * /hdmi /eld-sony is Experiment 03: opt-in Sony hardware ELD initialization
+ * after Experiment 02 (/hdmi /clock-1080p60). See EldStage and EldResult.
+ *
  * Names are the ShortNames of HSW PRM Vol 2c where its register list gives
  * an address. A name marked "(i915)" is not in the public PRM's register
  * list - the PRM refers to it only by name - and the address comes from the
@@ -52,6 +55,7 @@
 #define V9X_HSWMM_GTT_COPY   4096u
 #define V9X_HSWMM_HEADER     16u
 #define V9X_HSWMM_FORCEWAKE  0x00000001ul
+#define V9X_HSWMM_ELD_SONY   0x00000010ul
 #define V9X_HSWMM_GTT_RAW    16u
 #define V9X_PCI_ADDRESS      ((WORD)0x0cf8u)
 #define V9X_PCI_DATA         ((WORD)0x0cfcu)
@@ -178,7 +182,7 @@ struct v9x_hswmm_result {
     DWORD fw_request_awake;
     DWORD fw_polls_to_release;
     DWORD fw_ack_after;
-    DWORD reserved;
+    DWORD eld_stage;
     DWORD offsets[V9X_HSWMM_OFFSET_MAX];
     DWORD first[V9X_HSWMM_OFFSET_MAX];
     DWORD second[V9X_HSWMM_OFFSET_MAX];
@@ -4429,7 +4433,11 @@ hdmi_snapshot:
     v9x_request.base = bar0 & V9X_INTEL_HSW_GTTMMADR_MASK;
     v9x_request.flags = forcewake ? V9X_HSWMM_FORCEWAKE : 0ul;
     if (v9x_has_switch("/hdmi")) {
-        if (v9x_has_switch("/audio-off")) {
+        if (v9x_has_switch("/eld-sony")) {
+            v9x_request.flags = V9X_HSWMM_ELD_SONY;
+            WritePrivateProfileStringA("Report", "Access",
+                "hdmi-experiment-03-sony-eld", V9X_HSWMM_PATH);
+        } else if (v9x_has_switch("/audio-off")) {
             v9x_request.flags = 4ul;
             WritePrivateProfileStringA("Report", "Access",
                 "hdmi-experiment-clear", V9X_HSWMM_PATH);
@@ -4485,6 +4493,22 @@ hdmi_snapshot:
     v9x_key("Report", "Accepted", v9x_result.accepted);
     v9x_key("Report", "RefusedOffset", v9x_result.refused_offset);
     v9x_key("Report", "GttValidWhole", v9x_result.gtt_valid);
+    if (v9x_request.flags == V9X_HSWMM_ELD_SONY) {
+        const char *eld_result;
+        switch (v9x_result.eld_stage) {
+        case 1ul: eld_result = "PRECONDITIONS-REFUSED"; break;
+        case 2ul: eld_result = "OUTPUT-OR-INVALIDATE-FAILED"; break;
+        case 3ul: eld_result = "VBLANK-OR-LIVE-PIPE-FAILED"; break;
+        case 4ul: eld_result = "ELD-ADDRESS-RESET-FAILED"; break;
+        case 5ul: eld_result = "ELD-READBACK-MISMATCH"; break;
+        case 6ul: eld_result = "ELD-VALID-NOT-LATCHED"; break;
+        case 7ul: eld_result = "ELD-VERIFIED-AND-VALID"; break;
+        default:  eld_result = "NOT-RUN-OR-OLD-VXD"; break;
+        }
+        v9x_key("Report", "EldStage", v9x_result.eld_stage);
+        WritePrivateProfileStringA("Report", "EldResult", eld_result,
+                                   V9X_HSWMM_PATH);
+    }
 
     if ((v9x_result.status & V9X_HSWMM_ST_SNAPSHOT_TAKEN) != 0ul) {
         v9x_publish_mmio();
@@ -4506,8 +4530,12 @@ hdmi_snapshot:
     }
 
     WritePrivateProfileStringA("Report", "Result",
-        (v9x_result.status & V9X_HSWMM_ST_SNAPSHOT_TAKEN) != 0ul ?
-        "COMPLETE" : "NO-SNAPSHOT", V9X_HSWMM_PATH);
+        (v9x_result.status & V9X_HSWMM_ST_SNAPSHOT_TAKEN) == 0ul ?
+        "NO-SNAPSHOT" :
+        (v9x_request.flags == V9X_HSWMM_ELD_SONY &&
+         v9x_result.eld_stage != 7ul) ? "ELD-FAILED" : "COMPLETE",
+        V9X_HSWMM_PATH);
     WritePrivateProfileStringA(0, 0, 0, V9X_HSWMM_PATH);
-    ExitProcess(0u);
+    ExitProcess(v9x_request.flags == V9X_HSWMM_ELD_SONY &&
+                v9x_result.eld_stage != 7ul ? 4u : 0u);
 }
