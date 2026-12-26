@@ -878,6 +878,33 @@ Hsw_Capture_Snapshot:
     call    Hsw_Forcewake
     jmp     short Hsw_Capture_Snapped
 Hsw_Capture_Second:
+    ; Experiment 01: only the GT1 HDMI-B / transcoder A configuration.
+    ; Linux i915 intel_audio.c hsw_audio_codec_enable: output presence bit.
+    ; Flags 2=set, 4=clear. No persistent state or forcewake.
+    test    HswFlags, 6
+    jz      short Hsw_Hdmi_Done
+    cmp     dword ptr HswResult[8], 00a0e8086h
+    jne     short Hsw_Hdmi_Done
+    mov     esi, HswMmio
+    test    dword ptr [esi+045404h], 40000000h
+    jz      short Hsw_Hdmi_Done
+    test    dword ptr [esi+070008h], 80000000h
+    jz      short Hsw_Hdmi_Done
+    mov     eax, [esi+060400h]
+    and     eax, 0ff070000h
+    cmp     eax, 090030000h
+    jne     short Hsw_Hdmi_Done
+    mov     eax, [esi+0650c0h]
+    test    HswFlags, 4
+    jnz     short Hsw_Hdmi_Clear
+    or      eax, 4
+    jmp     short Hsw_Hdmi_Write
+Hsw_Hdmi_Clear:
+    and     eax, 0fffffffbh
+Hsw_Hdmi_Write:
+    mov     [esi+0650c0h], eax
+    mov     eax, [esi+0650c0h]
+Hsw_Hdmi_Done:
     mov     edi, OFFSET32 HswSecond
     call    Hsw_Read_Snapshot
 Hsw_Capture_Snapped:
